@@ -263,4 +263,34 @@ describe("Deleter", () => {
       expect(store.jobs().some((j) => j.status === "running")).toBe(false);
     });
   }
+
+  it("a store failure mid-job pauses the job, does not wedge the queue or reject", async () => {
+    seed(["1", "2"]);
+    const o = mkt("3", { fromAddr: "promo@other.com" });
+    fake.add(o);
+    store.upsertMessages([o]);
+    const unhandled: unknown[] = [];
+    const on = (e: unknown) => unhandled.push(e);
+    process.on("unhandledRejection", on);
+    const orig = store.markTrashed.bind(store);
+    let thrown = false;
+    store.markTrashed = (j, ids) => {
+      if (!thrown) {
+        thrown = true;
+        throw new Error("disk full");
+      }
+      orig(j, ids);
+    };
+    const d = new Deleter(fake, store);
+    const a = d.start([ADDR]);
+    await d.whenIdle();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(store.job(a)?.status).toBe("paused");
+    expect(d.lastError(a)).toBe("disk full");
+    const b = d.start(["promo@other.com"]);
+    await d.whenIdle();
+    expect(store.job(b)?.status).toBe("done");
+    process.off("unhandledRejection", on);
+    expect(unhandled).toEqual([]);
+  });
 });

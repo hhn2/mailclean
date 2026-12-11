@@ -76,21 +76,36 @@ export class Deleter {
   private enqueue(id: number): void {
     if (!this.queue.includes(id)) this.queue.push(id);
     if (!this.active) {
-      // drain() clears `active` synchronously with its final queue check, so no wakeup is lost
+      // deferred so `active` is assigned before drain() can run and clear it
       this.active = Promise.resolve().then(() => this.drain());
     }
   }
 
   private async drain(): Promise<void> {
-    while (this.queue.length > 0) {
-      const id = this.queue.shift()!;
-      if (!(await this.run(id))) {
-        this.queue = []; // stopped: remaining jobs stay "running" until resumePending()
-        this.active = null;
-        return;
+    try {
+      while (this.queue.length > 0) {
+        const id = this.queue.shift()!;
+        let ok: boolean;
+        try {
+          ok = await this.run(id);
+        } catch (e) {
+          // store failure (disk full, locked...): pause best-effort, never wedge the queue
+          this.errors.set(id, e instanceof Error ? e.message : String(e));
+          try {
+            this.store.setJobStatus(id, "paused");
+          } catch {
+            // job stays "running" in the store; resumePending() will pick it up
+          }
+          ok = false;
+        }
+        if (!ok) {
+          this.queue = []; // stopped: remaining jobs stay "running" until resumePending()
+          return;
+        }
       }
+    } finally {
+      this.active = null; // sync with the last queue check, so a concurrent enqueue is never lost
     }
-    this.active = null;
   }
 
   /** Returns false if the job paused. */
