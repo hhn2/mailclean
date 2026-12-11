@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SenderRow } from "../core/group.ts";
-import { bulkLabel, confirmText, createGuard, relativeDate, unsubscribeButton } from "./view.ts";
+import { bulkLabel, confirmText, createGuard, createRenderGate, relativeDate, unsubscribeButton } from "./view.ts";
 
 function row(over: Partial<SenderRow> = {}): SenderRow {
   return {
@@ -94,5 +94,30 @@ describe("createGuard", () => {
     expect(calls).toBe(2);
     await expect(g.run("k", async () => { throw new Error("x"); })).rejects.toThrow();
     expect(g.busy("k")).toBe(false);
+  });
+});
+
+describe("createRenderGate", () => {
+  it("renders right away when nothing holds it", () => {
+    let n = 0;
+    const g = createRenderGate(() => n++);
+    g.request();
+    expect(n).toBe(1);
+  });
+
+  it("defers while hovered or pressed, renders once when all holds end", () => {
+    let n = 0;
+    const g = createRenderGate(() => n++);
+    g.hold("hover", true);
+    g.request();
+    g.request();
+    g.hold("press", true);
+    g.hold("hover", false);
+    expect(n).toBe(0); // still pressed
+    g.hold("press", false);
+    expect(n).toBe(1);
+    g.hold("hover", true);
+    g.hold("hover", false);
+    expect(n).toBe(1); // nothing pending
   });
 });

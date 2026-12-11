@@ -72,3 +72,30 @@ export function createGuard(): { run(key: string, fn: () => Promise<void>): Prom
     },
   };
 }
+
+/**
+ * Defers background re-renders while the user is pointing at or pressing in the table, so rows
+ * can't move under the cursor between aiming and clicking. request() renders now if nothing
+ * holds the gate, else once the last hold ends.
+ */
+export function createRenderGate(render: () => void): {
+  request(): void;
+  hold(reason: string, on: boolean): void;
+} {
+  const holds = new Set<string>();
+  let pending = false;
+  return {
+    request() {
+      if (holds.size > 0) pending = true;
+      else render();
+    },
+    hold(reason, on) {
+      if (on) holds.add(reason);
+      else holds.delete(reason);
+      if (holds.size === 0 && pending) {
+        pending = false;
+        render();
+      }
+    },
+  };
+}

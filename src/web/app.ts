@@ -1,5 +1,5 @@
 import type { SenderRow } from "../core/group.ts";
-import { bulkLabel, confirmText, createGuard, relativeDate, unsubscribeButton } from "./view.ts";
+import { bulkLabel, confirmText, createGuard, createRenderGate, relativeDate, unsubscribeButton } from "./view.ts";
 
 // Types mirror the JSON from src/server/app.ts.
 interface JobView {
@@ -41,6 +41,9 @@ const selected = new Set<string>();
 const expanded = new Map<string, MsgView[]>();
 const guard = createGuard();
 const names = new Map<string, string>(); // addr -> display name, so finished rows can still be labelled
+// Background polls must not move rows under the cursor: their re-renders wait for pointerleave/pointerup.
+const tableGate = createRenderGate(() => renderTable());
+let netError: string | null = null; // the "couldn't reach MailClean" text currently shown, if any
 
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -79,6 +82,7 @@ async function api<T>(path: string, what: string, body?: unknown): Promise<T | n
       method: body === undefined ? "GET" : "POST",
       headers: body === undefined ? undefined : { "Content-Type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(20_000), // a hung request must not stall polling
     });
     if (!res.ok) {
       showError(`${what} didn't work (the server said ${res.status}). Please try again.`);
@@ -86,31 +90,36 @@ async function api<T>(path: string, what: string, body?: unknown): Promise<T | n
     }
     return (await res.json()) as T;
   } catch {
-    showError(`${what} didn't work: couldn't reach MailClean. Is it still running?`);
+    netError = `${what} didn't work: couldn't reach MailClean. Is it still running?`;
+    showError(netError);
     return null;
   }
 }
 
-async function loadStatus(): Promise<void> {
+async function loadStatus(fromPoll = false): Promise<void> {
   const s = await api<Status>("/api/status", "Checking status");
   if (!s) return;
+  // MailClean answered, so a "couldn't reach" line is stale; other errors stay until the next action.
+  if (netError !== null && $("error").textContent === netError) showError(null);
+  netError = null;
   status = s;
   renderStatus();
   const sig = `${s.totals.inbox}:${s.totals.marketing}:${s.jobs.map((j) => `${j.id}${j.status}${j.trashed}`).join(",")}`;
   if (sig !== lastSignature) {
     lastSignature = sig;
-    await loadSenders();
+    await loadSenders(fromPoll);
   }
 }
 
-async function loadSenders(): Promise<void> {
+async function loadSenders(fromPoll = false): Promise<void> {
   const r = await api<SenderRow[]>(`/api/senders?q=${encodeURIComponent(query)}`, "Loading senders");
   if (!r) return;
   rows = r;
   for (const row of rows) names.set(row.addr, row.name || row.addr);
   for (const addr of [...selected]) if (!rows.some((x) => x.addr === addr)) selected.delete(addr);
   await Promise.all([...expanded.keys()].map((a) => loadMessages(a)));
-  renderTable();
+  if (fromPoll) tableGate.request();
+  else renderTable();
 }
 
 async function loadMessages(addr: string): Promise<void> {
@@ -130,7 +139,7 @@ function schedule(): void {
 }
 
 async function tick(): Promise<void> {
-  await loadStatus();
+  await loadStatus(true);
   schedule();
 }
 
@@ -438,6 +447,12 @@ $("refresh").addEventListener("click", async () => {
   await refreshNow();
 });
 $("undo").addEventListener("click", undo);
+const table = $("rows");
+table.addEventListener("pointerenter", () => tableGate.hold("hover", true));
+table.addEventListener("pointerleave", () => tableGate.hold("hover", false));
+table.addEventListener("pointerdown", () => tableGate.hold("press", true));
+window.addEventListener("pointerup", () => tableGate.hold("press", false));
+window.addEventListener("pointercancel", () => tableGate.hold("press", false));
 $("bulk").addEventListener("click", () => {
   const chosen = rows.filter((r) => selected.has(r.addr));
   if (chosen.length === 0) return;
