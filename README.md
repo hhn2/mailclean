@@ -29,7 +29,7 @@ Google requires every app that reads Gmail to have its own credentials. You make
 4. Open **APIs & Services > OAuth consent screen** (it may be called **Google Auth Platform**). Choose user type **External** and fill in the app name and your email. Leave the app in **Testing** status. Do not publish it.
 5. On the **Audience** page (or the **Test users** step), click **Add users** and add your own address, for example `you@gmail.com`.
 6. Open **APIs & Services > Credentials > Create credentials > OAuth client ID**. (In the newer console the Clients page only appears after you have set up the consent screen's Branding and Audience in steps 4 and 5; finish those first.)
-   Then Set **Application type** to **Desktop app** and click Create.
+   Then set **Application type** to **Desktop app** and click Create.
 7. Copy the **Client ID** and **Client secret** shown. If you close the dialog, reopen the client from **Credentials** to see them again.
 
 The app signs in through `http://127.0.0.1:4747/oauth/callback`. A Desktop app client allows this local address automatically, so there is nothing to register. You won't be asked for a redirect URI for a Desktop app client.
