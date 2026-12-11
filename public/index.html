@@ -1,3 +1,49 @@
 <!doctype html>
-<html><head><meta charset="utf-8"><title>MailClean</title></head>
-<body><div id="app">MailClean</div></body></html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MailClean</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="top">
+    <h1>MailClean</h1>
+    <div id="account" class="account"></div>
+    <div id="totals" class="totals"></div>
+    <div class="top-actions">
+      <button id="refresh" type="button">Refresh</button>
+      <button id="undo" type="button" disabled>Undo last delete</button>
+    </div>
+  </header>
+  <div id="error" class="error" role="alert" hidden></div>
+  <div id="jobs" class="jobs"></div>
+  <section class="tools">
+    <input id="search" type="search" placeholder="Search senders" autocomplete="off">
+    <button id="bulk" type="button" class="danger" disabled>Delete marketing from selected senders</button>
+    <div class="progress-wrap">
+      <div id="progress" class="progress" hidden><div id="bar"></div></div>
+      <div id="sync-line" class="muted"></div>
+      <div id="model-line" class="muted"></div>
+    </div>
+  </section>
+  <main>
+    <table>
+      <thead>
+        <tr>
+          <th class="c-check"><input id="select-all" type="checkbox" aria-label="Select all visible"></th>
+          <th>Sender</th>
+          <th class="num">Marketing</th>
+          <th class="num">Keep</th>
+          <th>Latest</th>
+          <th class="c-act">Delete</th>
+          <th class="c-act">Unsubscribe</th>
+        </tr>
+      </thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <p id="empty" class="muted empty" hidden></p>
+  </main>
+  <script src="/app.js"></script>
+</body>
+</html>
