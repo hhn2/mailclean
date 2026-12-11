@@ -59,6 +59,7 @@ export class OllamaClassifier {
    */
   async classify(items: { id: string; from: string; subject: string }[]): Promise<Map<string, Decision>> {
     const out = new Map<string, Decision>();
+    const conflicted = new Set<string>();
     const byIndex = new Map<string, string>();
     const shown = items.map((it, i) => {
       byIndex.set(String(i), it.id);
@@ -91,8 +92,13 @@ export class OllamaClassifier {
         const { id, verdict } = r as { id?: unknown; verdict?: unknown };
         if (typeof id !== "string" || (verdict !== "marketing" && verdict !== "keep")) continue;
         const realId = byIndex.get(id);
-        if (realId !== undefined) out.set(realId, verdict);
+        if (realId === undefined) continue;
+        const prev = out.get(realId);
+        if (prev !== undefined && prev !== verdict) conflicted.add(realId);
+        out.set(realId, verdict);
       }
+      // conflicting answers for one item are dropped: marketing needs an unambiguous verdict
+      for (const id of conflicted) out.delete(id);
     } catch {
       return new Map();
     }

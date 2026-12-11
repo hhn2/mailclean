@@ -170,6 +170,31 @@ describe("OllamaClassifier.classify", () => {
     expect(out).toEqual(new Map([["a", "keep"]]));
   });
 
+  it("drops an item answered twice with conflicting verdicts, in either order", async () => {
+    for (const order of [["keep", "marketing"], ["marketing", "keep"]]) {
+      const { f } = stub((_u, init) => {
+        const [a, b] = requestItems(init);
+        return chatReply({
+          results: [...order.map((verdict) => ({ id: a.id, verdict })), { id: b.id, verdict: "marketing" }],
+        });
+      });
+      const out = await new OllamaClassifier("m", undefined, f).classify([
+        { id: "a", from: "x", subject: "1" },
+        { id: "b", from: "y", subject: "2" },
+      ]);
+      expect(out).toEqual(new Map([["b", "marketing"]]));
+    }
+  });
+
+  it("accepts an item answered twice with the same verdict", async () => {
+    const { f } = stub((_u, init) => {
+      const [a] = requestItems(init);
+      return chatReply({ results: [{ id: a.id, verdict: "marketing" }, { id: a.id, verdict: "marketing" }] });
+    });
+    const out = await new OllamaClassifier("m", undefined, f).classify([{ id: "a", from: "x", subject: "1" }]);
+    expect(out).toEqual(new Map([["a", "marketing"]]));
+  });
+
   it("aborts a hung request after the timeout and returns an empty map", async () => {
     const { f } = stub(
       (_u, init) =>
@@ -213,6 +238,21 @@ describe("ModelPass", () => {
     await pass.run();
     expect(chatCalls(calls)).toHaveLength(1);
     expect(pass.status()).toEqual({ state: "idle", remaining: 30 });
+  });
+
+  it("stores only answered items when some indexes are missing; the rest stay pending", async () => {
+    const store = seed(4);
+    let chats = 0;
+    const { f } = stub((url, init) => {
+      if (url.endsWith("/api/tags")) return json({ models: [{ name: "qwen2.5:7b" }] });
+      // first batch: answer 2 of 4; the retry batch (the 2 left): answer nothing
+      const answered = chats++ === 0 ? requestItems(init).slice(0, 2) : [];
+      return chatReply({ results: answered.map((i) => ({ id: i.id, verdict: "marketing" })) });
+    });
+    const pass = new ModelPass(store, new OllamaClassifier("qwen2.5:7b", undefined, f));
+    await pass.run();
+    expect(store.inboxMessages().filter((m) => m.modelVerdict === "marketing")).toHaveLength(2);
+    expect(pass.status().remaining).toBe(2);
   });
 
   it("shares one promise between concurrent runs and reports running", async () => {
