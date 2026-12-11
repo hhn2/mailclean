@@ -101,7 +101,7 @@ export function createApp(deps: AppDeps): Hono {
     const body = (await c.req.json().catch(() => null)) as Record<string, any> | null;
     const v = body?.verdict;
     if (v !== "marketing" && v !== "keep" && v !== null) return c.json({ error: "bad verdict" }, 400);
-    store.setOverride(c.req.param("id"), v as Decision | null);
+    if (!store.setOverride(c.req.param("id"), v as Decision | null)) return c.json({ error: "unknown message" }, 404);
     return c.json({ ok: true });
   });
 

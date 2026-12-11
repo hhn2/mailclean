@@ -150,8 +150,9 @@ export class Store {
     return r !== undefined && effectiveVerdict(toStored(r)) === "marketing";
   }
 
-  setOverride(id: string, v: Decision | null): void {
-    this.db.prepare("UPDATE messages SET override = ? WHERE id = ?").run(v, id);
+  /** Returns false when no message has that id. */
+  setOverride(id: string, v: Decision | null): boolean {
+    return Number(this.db.prepare("UPDATE messages SET override = ? WHERE id = ?").run(v, id).changes) > 0;
   }
 
   pendingModel(limit: number): StoredMessage[] {

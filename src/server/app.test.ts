@@ -87,6 +87,10 @@ describe("api", () => {
     expect((await post(app, "/api/messages/1/override", { verdict: "bogus" })).status).toBe(400);
   });
 
+  it("override for an unknown id gives 404", async () => {
+    expect((await post(app, "/api/messages/nope/override", { verdict: "marketing" })).status).toBe(404);
+  });
+
   it("delete returns marketing count only, status shows job counts", async () => {
     const r = await post(app, "/api/delete", { senders: ["newsletter@shop.com", "friend@x.com"] });
     const b = await r.json();
