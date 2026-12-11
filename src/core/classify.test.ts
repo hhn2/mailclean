@@ -43,6 +43,23 @@ const cases: [string, Partial<MessageMeta>, Verdict][] = [
   ["promotions + important", { labels: [...PROMO, "IMPORTANT"] }, "unsure"],
   ["no signals", { subject: "Lunch tomorrow?" }, "keep"],
   ["medium signals only", { subject: "40% off everything", fromAddr: "deals@x.com" }, "unsure"],
+  // finding 1: spec sender parts, matched as tokens of the local-part
+  ["receipts@ sender", { fromAddr: "receipts@shop.com", subject: "Thanks for your purchase!", labels: PROMO, listUnsubscribe: UNSUB }, "keep"],
+  ["order@ sender", { fromAddr: "order@shop.com", subject: "We got it", labels: PROMO, listUnsubscribe: UNSUB }, "keep"],
+  ["shipping@ sender", { fromAddr: "shipping@shop.com", subject: "Hi", labels: PROMO, listUnsubscribe: UNSUB }, "keep"],
+  ["account@ sender", { fromAddr: "account@bank.com", subject: "Hi", labels: PROMO, listUnsubscribe: UNSUB }, "keep"],
+  ["billing-support@ token", { fromAddr: "billing-support@shop.com", subject: "Hi", labels: PROMO, listUnsubscribe: UNSUB }, "keep"],
+  ["order-update@ token", { fromAddr: "order-update@shop.com", subject: "Hi", labels: PROMO, listUnsubscribe: UNSUB }, "keep"],
+  ["receipts.us@ token", { fromAddr: "receipts.us@shop.com", subject: "Hi", labels: PROMO, listUnsubscribe: UNSUB }, "keep"],
+  ["newsletter@ is not a hard keep", { fromAddr: "newsletter@shop.com", subject: "Hi", labels: PROMO, listUnsubscribe: UNSUB }, "marketing"],
+  ["border@ is not order@", { fromAddr: "border@shop.com", subject: "Hi", labels: PROMO, listUnsubscribe: UNSUB }, "marketing"],
+  // finding 4: mailing-list / school mail is never marketing
+  ["bake sale on a forum list", { fromAddr: "pta@googlegroups.com", subject: "Day off Friday - bake sale", labels: ["CATEGORY_FORUMS"], listUnsubscribe: UNSUB }, "unsure"],
+  ["drop off is not a discount", { fromAddr: "info@school.org", subject: "Drop off times changed", listUnsubscribe: UNSUB }, "unsure"],
+  ["package update", { fromAddr: "noreply@x.com", subject: "Your package is on its way", labels: PROMO, listUnsubscribe: UNSUB }, "keep"],
+  ["percent off is marketing", { subject: "40% off everything", labels: PROMO, listUnsubscribe: UNSUB }, "marketing"],
+  ["dollar off is a promo subject", { subject: "$10 off this weekend", fromAddr: "deals@x.com", listUnsubscribe: UNSUB }, "marketing"],
+  ["personal tab is a mild keep", { subject: "Hello", fromAddr: "news@x.com", labels: ["CATEGORY_PERSONAL"], listUnsubscribe: UNSUB }, "unsure"],
   ["repeated subject patterns count once", { subject: "Sale! 40% off, last chance, limited time", labels: [...PROMO, "IMPORTANT"] }, "unsure"],
 ];
 
