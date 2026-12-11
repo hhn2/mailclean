@@ -7,13 +7,13 @@ A small app that runs on your Mac and helps you clean marketing email out of you
 - Reads only message headers (sender, subject, unsubscribe info). It never downloads email bodies.
 - Looks at mail in your Inbox, read or unread, and groups it by sender.
 - Marks senders as marketing, keep, or unsure. Anything unclear (unsure) is kept, never deleted.
-- Deletes only move mail to Gmail Trash, where it stays for 30 days. Nothing is permanently deleted, and there is an Undo.
+- Deletes only move mail to Gmail Trash, where Gmail keeps it for 30 days. Nothing is permanently deleted. The in-app Undo reverts your most recent delete, one at a time.
 - Unsubscribe only happens when you click it, and only for senders that support one-click unsubscribe.
-- Everything stays on your computer. The server listens on `127.0.0.1` only (port 4747). It never sends mail (the Gmail permission it asks for is `gmail.modify`, with no send access).
+- Your data is stored only on your computer. The app talks to Google (Gmail) and, only when you click Unsubscribe, to that sender. The server listens on `127.0.0.1` only (port 4747). It never sends mail (the Gmail permission it asks for is `gmail.modify`, with no send access).
 
 ## Requirements
 
-- macOS with Node 24 (`node --version` should say v24 or higher)
+- macOS with Node 24 (`node --version` should say v24 or higher). It is required: the app runs TypeScript natively and uses `node:sqlite`
 - A Google account with Gmail
 - Optional: [Ollama](https://ollama.com) for a smarter second opinion on unclear senders
 
@@ -28,10 +28,11 @@ Google requires every app that reads Gmail to have its own credentials. You make
 3. Open **APIs & Services > Library**, search for **Gmail API**, and click **Enable**.
 4. Open **APIs & Services > OAuth consent screen** (it may be called **Google Auth Platform**). Choose user type **External** and fill in the app name and your email. Leave the app in **Testing** status. Do not publish it.
 5. On the **Audience** page (or the **Test users** step), click **Add users** and add your own address, for example `you@gmail.com`.
-6. Open **APIs & Services > Credentials > Create credentials > OAuth client ID**. Set **Application type** to **Desktop app** and click Create.
-7. Copy the **Client ID** and **Client secret** shown.
+6. Open **APIs & Services > Credentials > Create credentials > OAuth client ID**. (In the newer console the Clients page only appears after you have set up the consent screen's Branding and Audience in steps 4 and 5; finish those first.)
+   Then Set **Application type** to **Desktop app** and click Create.
+7. Copy the **Client ID** and **Client secret** shown. If you close the dialog, reopen the client from **Credentials** to see them again.
 
-The app signs in through `http://127.0.0.1:4747/oauth/callback`. A Desktop app client allows this local address automatically, so there is nothing to register. If Google ever asks for a redirect URI, enter exactly that one.
+The app signs in through `http://127.0.0.1:4747/oauth/callback`. A Desktop app client allows this local address automatically, so there is nothing to register. You won't be asked for a redirect URI for a Desktop app client.
 
 ### 2. Add them to the project
 
@@ -65,6 +66,8 @@ npm start
 
 Open <http://127.0.0.1:4747> and click sign in. Google will warn that the app is unverified, because it is your own test app. Choose Advanced, then continue.
 
+If Google instead shows **Access blocked: ... has not completed the Google verification process** (error 403 `access_denied`), you were not added as a test user. Go back to step 5, add the exact Gmail address you are signing in with, save, and try again.
+
 The first sync of about 15,000 emails takes a few minutes. After that, syncs are quick.
 
 ### 4. Optional: Ollama
@@ -82,12 +85,12 @@ Keep `ollama serve` running in another Terminal tab while you use MailClean.
 ## Good to know
 
 - **Sign in again after 7 days.** While a Google app is in Testing mode, its sign-in expires after 7 days. When that happens the page shows **Sign in again**. Click it. Your data is kept.
-- **Undo.** Deleted mail goes to Trash, so Undo (or Gmail's Trash) brings it back within 30 days.
+- **Undo.** The in-app Undo reverts your most recent deletes, one at a time. Gmail's Trash keeps the mail for 30 days, so you can also restore it there.
 - **Unsure means keep.** Only senders judged to be marketing are ever trashed.
 
 ## Checking the Gmail connection (optional)
 
-`scripts/live-check.ts` is a manual test against your real mailbox. It signs in if needed (it prints a URL to open), then prints your Gmail history id, a few inbox senders and subjects. If you pass a message id, it also moves that one message to Trash, waits 10 seconds, and moves it back to the Inbox. Pick a marketing message you do not mind touching.
+`scripts/live-check.ts` is a manual test against your real mailbox. It signs in if needed (it prints a URL to open), then prints your Gmail history id, a few inbox senders and subjects. If you pass a message id, it also moves that one message to Trash, waits 10 seconds, and moves it back to the Inbox. Pick a marketing message you do not mind touching. If the script stops midway, that message is in Gmail Trash; restore it from there.
 
 ```
 node scripts/live-check.ts <messageId>
