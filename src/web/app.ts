@@ -1,5 +1,5 @@
 import type { SenderRow } from "../core/group.ts";
-import { bulkLabel, confirmText, relativeDate, unsubscribeButton } from "./view.ts";
+import { bulkLabel, confirmText, createGuard, relativeDate, unsubscribeButton } from "./view.ts";
 
 // Types mirror the JSON from src/server/app.ts.
 interface JobView {
@@ -39,6 +39,7 @@ let lastSignature = "";
 let pollTimer: number | undefined;
 const selected = new Set<string>();
 const expanded = new Map<string, MsgView[]>();
+const guard = createGuard();
 const names = new Map<string, string>(); // addr -> display name, so finished rows can still be labelled
 
 function el<K extends keyof HTMLElementTagNameMap>(
@@ -370,19 +371,23 @@ async function override(id: string, verdict: "keep" | "marketing"): Promise<void
 }
 
 async function deleteSenders(addrs: string[]): Promise<void> {
-  showError(null);
-  const r = await api<{ jobId: number; count: number }>("/api/delete", "Deleting", { senders: addrs });
-  if (r) {
-    selected.clear();
-    await refreshNow();
-  }
+  await guard.run(`delete:${[...addrs].sort().join(",")}`, async () => {
+    showError(null);
+    const r = await api<{ jobId: number; count: number }>("/api/delete", "Deleting", { senders: addrs });
+    if (r) {
+      selected.clear();
+      await refreshNow();
+    }
+  });
 }
 
 async function undo(): Promise<void> {
-  showError(null);
-  const r = await api<{ jobId: number | null }>("/api/undo", "Undoing the last delete", {});
-  if (r && r.jobId === null) showError("Nothing could be undone right now.");
-  if (r) await refreshNow();
+  await guard.run("undo", async () => {
+    showError(null);
+    const r = await api<{ jobId: number | null }>("/api/undo", "Undoing the last delete", {});
+    if (r && r.jobId === null) showError("Nothing could be undone right now.");
+    if (r) await refreshNow();
+  });
 }
 
 async function retryJobs(): Promise<void> {
@@ -391,18 +396,38 @@ async function retryJobs(): Promise<void> {
   if (r) await refreshNow();
 }
 
-async function unsubscribe(row: SenderRow): Promise<void> {
-  showError(null);
-  const r = await api<{ kind: string; ok?: boolean; url?: string }>("/api/unsubscribe", "Unsubscribing", { sender: row.addr });
-  if (!r) return;
-  if (r.kind === "one-click") {
-    if (!r.ok) showError(`${row.name || row.addr} didn't accept the unsubscribe request. Try again later.`);
-  } else if (r.url && /^(https?:|mailto:)/i.test(r.url)) {
-    window.open(r.url, "_blank", "noopener");
-  } else {
-    showError("That sender's unsubscribe link looked unsafe, so it wasn't opened.");
-  }
-  await refreshNow();
+function unsubscribe(row: SenderRow): Promise<void> {
+  // Must open the window synchronously, inside the click, or browsers may block it as a popup.
+  if (guard.busy(`unsub:${row.addr}`)) return Promise.resolve();
+  const kind = row.unsubscribe.kind;
+  const win = kind === "open" || kind === "mailto" ? window.open("", "_blank") : null;
+  if (win) win.opener = null;
+  return guard
+    .run(`unsub:${row.addr}`, async () => {
+      showError(null);
+      const r = await api<{ kind: string; ok?: boolean; url?: string }>("/api/unsubscribe", "Unsubscribing", { sender: row.addr });
+      if (!r) return win?.close();
+      if (r.kind === "one-click") {
+        if (!r.ok) showError(`${row.name || row.addr} didn't accept the unsubscribe request. Try again later.`);
+      } else if (r.url && /^(https?:|mailto:)/i.test(r.url)) {
+        if (win) win.location.href = r.url;
+        else showLink("Your browser blocked the unsubscribe page. ", r.url);
+      } else {
+        win?.close();
+        showError("That sender's unsubscribe link looked unsafe, so it wasn't opened.");
+      }
+      await refreshNow();
+    })
+    .then(() => undefined);
+}
+
+function showLink(text: string, url: string): void {
+  showError(text);
+  const a = el("a", { text: "Open unsubscribe page" });
+  a.href = url;
+  a.target = "_blank";
+  a.rel = "noopener";
+  $("error").append(a);
 }
 
 // ---------- wiring ----------

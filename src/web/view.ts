@@ -54,3 +54,21 @@ export function confirmText(selected: SenderRow[]): string {
         : shown[0];
   return `Move marketing email from ${list} to Trash (${plural(marketingTotal(selected), "email", "emails")})? You can undo this.`;
 }
+
+/** Re-entry guard: run(key, fn) ignores calls while a run with the same key is still in flight. */
+export function createGuard(): { run(key: string, fn: () => Promise<void>): Promise<boolean>; busy(key: string): boolean } {
+  const inflight = new Set<string>();
+  return {
+    busy: (key) => inflight.has(key),
+    async run(key, fn) {
+      if (inflight.has(key)) return false;
+      inflight.add(key);
+      try {
+        await fn();
+      } finally {
+        inflight.delete(key);
+      }
+      return true;
+    },
+  };
+}

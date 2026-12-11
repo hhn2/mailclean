@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SenderRow } from "../core/group.ts";
-import { bulkLabel, confirmText, relativeDate, unsubscribeButton } from "./view.ts";
+import { bulkLabel, confirmText, createGuard, relativeDate, unsubscribeButton } from "./view.ts";
 
 function row(over: Partial<SenderRow> = {}): SenderRow {
   return {
@@ -77,5 +77,22 @@ describe("confirmText", () => {
     expect(t).toContain("A and B");
     expect(t).toContain("1,001 emails");
     expect(t).not.toContain("more");
+  });
+});
+
+describe("createGuard", () => {
+  it("ignores re-entry for the same key until settled, even on error", async () => {
+    const g = createGuard();
+    let release!: () => void;
+    let calls = 0;
+    const first = g.run("k", () => new Promise<void>((r) => { calls++; release = r; }));
+    expect(g.busy("k")).toBe(true);
+    expect(await g.run("k", async () => { calls++; })).toBe(false);
+    expect(await g.run("other", async () => { calls++; })).toBe(true);
+    release();
+    expect(await first).toBe(true);
+    expect(calls).toBe(2);
+    await expect(g.run("k", async () => { throw new Error("x"); })).rejects.toThrow();
+    expect(g.busy("k")).toBe(false);
   });
 });
