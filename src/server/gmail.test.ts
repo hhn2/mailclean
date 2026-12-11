@@ -3,7 +3,8 @@ import { GmailProvider } from "./gmail.ts";
 import { NeedsSignInError } from "./provider.ts";
 import type { GoogleAuth } from "./auth.ts";
 
-const auth = { accessToken: async () => "tok" } as unknown as GoogleAuth;
+let signInMarks = 0;
+const auth = { accessToken: async () => "tok", markNeedsSignIn: () => void signInMarks++ } as unknown as GoogleAuth;
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
@@ -77,7 +78,9 @@ describe("getMeta", () => {
 
   it("401 rejects with NeedsSignInError", async () => {
     const { p } = make(() => json(401, {}));
+    const before = signInMarks;
     await expect(p.getMeta(["m1"])).rejects.toBeInstanceOf(NeedsSignInError);
+    expect(signInMarks).toBe(before + 1);
   });
 });
 
@@ -114,6 +117,24 @@ describe("changesSince", () => {
     expect(calls[0].url.searchParams.get("labelId")).toBe("INBOX");
     expect(calls[0].url.searchParams.get("startHistoryId")).toBe("10");
     expect(calls[1].url.searchParams.get("pageToken")).toBe("p2");
+  });
+});
+
+describe("changesSince trash/spam", () => {
+  it("labelsAdded TRASH or SPAM counts as removed, last event wins", async () => {
+    const { p } = make(() =>
+      json(200, {
+        historyId: "9",
+        history: [
+          { messagesAdded: [{ message: { id: "a", labelIds: ["INBOX"] } }, { message: { id: "b", labelIds: ["INBOX"] } }] },
+          { labelsAdded: [{ message: { id: "a" }, labelIds: ["TRASH"] }, { message: { id: "b" }, labelIds: ["SPAM"] }] },
+          { labelsAdded: [{ message: { id: "c" }, labelIds: ["TRASH"] }] },
+          { labelsRemoved: [{ message: { id: "c" }, labelIds: ["TRASH"] }] },
+          { labelsAdded: [{ message: { id: "c" }, labelIds: ["INBOX"] }] },
+        ],
+      }),
+    );
+    expect(await p.changesSince("1")).toEqual({ added: ["c"], removed: ["a", "b"], historyId: "9" });
   });
 });
 

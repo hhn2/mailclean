@@ -50,7 +50,10 @@ export class GmailProvider implements MailProvider {
         },
         body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
       });
-      if (res.status === 401) throw new NeedsSignInError("Gmail rejected the access token");
+      if (res.status === 401) {
+        this.auth.markNeedsSignIn();
+        throw new NeedsSignInError("Gmail rejected the access token");
+      }
       const text = await res.text();
       let body: any = null;
       try {
@@ -138,7 +141,9 @@ export class GmailProvider implements MailProvider {
           if ((m.message?.labelIds ?? []).includes("INBOX")) set(m.message.id, "added");
         }
         for (const m of h.labelsAdded ?? []) {
-          if ((m.labelIds ?? []).includes("INBOX")) set(m.message.id, "added");
+          const ls: string[] = m.labelIds ?? [];
+          if (ls.includes("TRASH") || ls.includes("SPAM")) set(m.message.id, "removed");
+          else if (ls.includes("INBOX")) set(m.message.id, "added");
         }
         for (const m of h.labelsRemoved ?? []) {
           if ((m.labelIds ?? []).includes("INBOX")) set(m.message.id, "removed");
