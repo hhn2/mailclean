@@ -218,4 +218,49 @@ describe("Deleter", () => {
     expect(store.job(id)?.status).toBe("done");
     expect(await d.undoLast()).toBeNull();
   });
+
+  for (const ticks of [0, 1, 2, 3, 4, 6]) {
+    it(`a job started ${ticks} microtasks after the queue goes idle is not stranded`, async () => {
+      seed(["1"]);
+      const o = mkt("2", { fromAddr: "promo@other.com" });
+      fake.add(o);
+      store.upsertMessages([o]);
+      const d = new Deleter(fake, store);
+      let b = 0;
+      d.onProgress = () => {
+        if (store.job(1)?.status !== "done" || b) return;
+        b = -1;
+        let n = ticks;
+        const go = () => (n-- > 0 ? queueMicrotask(go) : (b = d.start(["promo@other.com"])));
+        go();
+      };
+      d.start([ADDR]);
+      await d.whenIdle();
+      await new Promise((r) => setTimeout(r, 0));
+      await d.whenIdle();
+      expect(store.job(b)?.status).toBe("done");
+    });
+
+    it(`a job started ${ticks} microtasks after a pause is picked up by resumePending`, async () => {
+      seed(["1"]);
+      fake.failOn("trash", 1, new Error("x"));
+      const d = new Deleter(fake, store);
+      let late = 0;
+      d.onProgress = () => {
+        if (store.job(1)?.status !== "paused" || late) return;
+        late = -1;
+        let n = ticks;
+        const go = () => (n-- > 0 ? queueMicrotask(go) : (late = d.start([ADDR])));
+        go();
+      };
+      d.start([ADDR]);
+      await d.whenIdle();
+      await new Promise((r) => setTimeout(r, 0));
+      await d.whenIdle();
+      d.resumePending();
+      await d.whenIdle();
+      expect(store.jobs().every((j) => j.status === "done" || j.status === "paused")).toBe(true);
+      expect(store.jobs().some((j) => j.status === "running")).toBe(false);
+    });
+  }
 });

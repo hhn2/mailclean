@@ -76,9 +76,8 @@ export class Deleter {
   private enqueue(id: number): void {
     if (!this.queue.includes(id)) this.queue.push(id);
     if (!this.active) {
-      this.active = this.drain().finally(() => {
-        this.active = null;
-      });
+      // drain() clears `active` synchronously with its final queue check, so no wakeup is lost
+      this.active = Promise.resolve().then(() => this.drain());
     }
   }
 
@@ -87,9 +86,11 @@ export class Deleter {
       const id = this.queue.shift()!;
       if (!(await this.run(id))) {
         this.queue = []; // stopped: remaining jobs stay "running" until resumePending()
+        this.active = null;
         return;
       }
     }
+    this.active = null;
   }
 
   /** Returns false if the job paused. */
