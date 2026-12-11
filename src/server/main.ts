@@ -24,7 +24,7 @@ const app = createApp({ store, auth, syncer, modelPass, deleter });
 deleter.resumePending();
 if (auth.status() === "ok") {
   syncer
-    .run()
+    .runWithRetry()
     .then(() => modelPass.run())
     .catch((e) => console.error("startup sync failed:", e instanceof Error ? e.message : e));
 }

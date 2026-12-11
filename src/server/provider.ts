@@ -1,6 +1,8 @@
 import type { MessageMeta } from "../core/types.ts";
 
 export class NeedsSignInError extends Error {}
+/** listInboxIds was given a page token the provider no longer accepts. */
+export class InvalidPageTokenError extends Error {}
 
 export interface MailProvider {
   currentHistoryId(): Promise<string>;

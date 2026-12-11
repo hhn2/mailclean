@@ -1,16 +1,19 @@
 import type { MessageMeta } from "../core/types.ts";
 import { parseFrom } from "../core/headers.ts";
 import type { GoogleAuth } from "./auth.ts";
-import { NeedsSignInError, type MailProvider } from "./provider.ts";
+import { InvalidPageTokenError, NeedsSignInError, type MailProvider } from "./provider.ts";
 
 const API = "https://gmail.googleapis.com/gmail/v1/users/me";
-const MAX_TRIES = 5;
-const POOL = 20;
+const MAX_TRIES = 8;
+const MAX_BACKOFF_MS = 32_000;
+const POOL = 8;
 const CHUNK = 1000;
 
 export interface GmailOptions {
   backoffMs?: number;
   sleep?: (ms: number) => Promise<void>;
+  /** 0..1, for backoff jitter (default Math.random). */
+  random?: () => number;
 }
 
 interface Resp {
@@ -31,12 +34,14 @@ export class GmailProvider implements MailProvider {
   private fetchImpl: typeof fetch;
   private backoffMs: number;
   private sleep: (ms: number) => Promise<void>;
+  private random: () => number;
 
   constructor(auth: GoogleAuth, fetchImpl: typeof fetch = fetch, opts: GmailOptions = {}) {
     this.auth = auth;
     this.fetchImpl = fetchImpl;
     this.backoffMs = opts.backoffMs ?? 500;
     this.sleep = opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+    this.random = opts.random ?? Math.random;
   }
 
   private async request(path: string, init: { method?: string; body?: unknown } = {}): Promise<Resp> {
@@ -65,7 +70,9 @@ export class GmailProvider implements MailProvider {
         res.status === 429 || (res.status === 403 && /rateLimitExceeded/i.test(text));
       if (rateLimited) {
         if (attempt === MAX_TRIES - 1) throw new Error(`Gmail rate limit persisted (${res.status})`);
-        await this.sleep(this.backoffMs * 2 ** attempt);
+        // exponential, capped, jittered to 50-100% so parallel workers don't retry in lockstep
+        const cap = Math.min(MAX_BACKOFF_MS, this.backoffMs * 2 ** attempt);
+        await this.sleep(Math.round(cap * (0.5 + 0.5 * this.random())));
         continue;
       }
       return { status: res.status, body };
@@ -88,7 +95,9 @@ export class GmailProvider implements MailProvider {
   async listInboxIds(pageToken?: string): Promise<{ ids: string[]; nextPageToken?: string }> {
     const q = new URLSearchParams({ labelIds: "INBOX", maxResults: "500" });
     if (pageToken) q.set("pageToken", pageToken);
-    const body = this.ok(await this.request(`/messages?${q}`), "messages.list");
+    const r = await this.request(`/messages?${q}`);
+    if (pageToken && r.status === 400) throw new InvalidPageTokenError(`Gmail rejected the saved page token`);
+    const body = this.ok(r, "messages.list");
     const out: { ids: string[]; nextPageToken?: string } = {
       ids: (body.messages ?? []).map((m: { id: string }) => m.id),
     };
@@ -116,15 +125,15 @@ export class GmailProvider implements MailProvider {
     return results.filter((m): m is MessageMeta => m !== null);
   }
 
+  /**
+   * Every message touched by any history event is re-fetched (labels only) and its inbox
+   * membership decided from its CURRENT labels: added = has INBOX and neither TRASH nor SPAM;
+   * removed = gone (404) or failing that test. Event order and kinds don't matter.
+   */
   async changesSince(
     historyId: string,
   ): Promise<{ added: string[]; removed: string[]; historyId: string } | "expired"> {
-    // Map keeps the last event's direction per id.
-    const state = new Map<string, "added" | "removed">();
-    const set = (id: string, dir: "added" | "removed") => {
-      state.delete(id);
-      state.set(id, dir);
-    };
+    const touched = new Set<string>();
     let pageToken: string | undefined;
     let latest = historyId;
     do {
@@ -137,26 +146,39 @@ export class GmailProvider implements MailProvider {
       if (r.status === 404) return "expired";
       const body = this.ok(r, "history.list");
       for (const h of body.history ?? []) {
-        for (const m of h.messagesAdded ?? []) {
-          if ((m.message?.labelIds ?? []).includes("INBOX")) set(m.message.id, "added");
+        for (const key of ["messagesAdded", "messagesDeleted", "labelsAdded", "labelsRemoved"]) {
+          for (const m of h[key] ?? []) if (m.message?.id) touched.add(m.message.id);
         }
-        for (const m of h.labelsAdded ?? []) {
-          const ls: string[] = m.labelIds ?? [];
-          if (ls.includes("TRASH") || ls.includes("SPAM")) set(m.message.id, "removed");
-          else if (ls.includes("INBOX")) set(m.message.id, "added");
-        }
-        for (const m of h.labelsRemoved ?? []) {
-          if ((m.labelIds ?? []).includes("INBOX")) set(m.message.id, "removed");
-        }
-        for (const m of h.messagesDeleted ?? []) set(m.message.id, "removed");
       }
       if (body.historyId) latest = String(body.historyId);
       pageToken = body.nextPageToken;
     } while (pageToken);
+    const ids = [...touched];
+    const labels = await this.currentLabels(ids);
     const added: string[] = [];
     const removed: string[] = [];
-    for (const [id, dir] of state) (dir === "added" ? added : removed).push(id);
+    ids.forEach((id, i) => {
+      const ls = labels[i];
+      const inInbox = ls !== null && ls.includes("INBOX") && !ls.includes("TRASH") && !ls.includes("SPAM");
+      (inInbox ? added : removed).push(id);
+    });
     return { added, removed, historyId: latest };
+  }
+
+  /** Current label ids per message (null when the message no longer exists). */
+  private async currentLabels(ids: string[]): Promise<(string[] | null)[]> {
+    const out: (string[] | null)[] = new Array(ids.length).fill(null);
+    let next = 0;
+    const worker = async () => {
+      while (next < ids.length) {
+        const i = next++;
+        const r = await this.request(`/messages/${encodeURIComponent(ids[i])}?format=minimal`);
+        if (r.status === 404) continue;
+        out[i] = (this.ok(r, "messages.get") as GmailMessage).labelIds ?? [];
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(POOL, ids.length) }, worker));
+    return out;
   }
 
   trash(ids: string[]): Promise<void> {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { GmailProvider } from "./gmail.ts";
-import { NeedsSignInError } from "./provider.ts";
+import { InvalidPageTokenError, NeedsSignInError } from "./provider.ts";
 import type { GoogleAuth } from "./auth.ts";
 
 let signInMarks = 0;
@@ -16,7 +16,7 @@ function make(handler: (url: URL, init: RequestInit) => Response | Promise<Respo
     return handler(url, init);
   }) as unknown as typeof fetch;
   const sleeps: number[] = [];
-  const p = new GmailProvider(auth, f, { backoffMs: 1, sleep: async (ms) => void sleeps.push(ms) });
+  const p = new GmailProvider(auth, f, { backoffMs: 1, random: () => 1, sleep: async (ms) => void sleeps.push(ms) });
   return { p, calls, sleeps };
 }
 
@@ -66,14 +66,39 @@ describe("getMeta", () => {
     expect(sleeps).toEqual([1]);
   });
 
-  it("retries 403 rateLimitExceeded and gives up after 5 tries", async () => {
+  it("retries 403 rateLimitExceeded and gives up after 8 tries", async () => {
     let n = 0;
     const { p } = make(() => {
       n++;
       return json(403, { error: { errors: [{ reason: "rateLimitExceeded" }] } });
     });
     await expect(p.getMeta(["m1"])).rejects.toThrow(/rate limit/);
-    expect(n).toBe(5);
+    expect(n).toBe(8);
+  });
+
+  it("backs off exponentially with jitter, capped at 32 s", async () => {
+    const sleeps: number[] = [];
+    const f = (async () => json(429, {})) as unknown as typeof fetch;
+    const p = new GmailProvider(auth, f, { backoffMs: 1000, random: () => 1, sleep: async (ms) => void sleeps.push(ms) });
+    await expect(p.getMeta(["m1"])).rejects.toThrow(/rate limit/);
+    expect(sleeps).toEqual([1000, 2000, 4000, 8000, 16000, 32000, 32000]);
+    const half: number[] = [];
+    const q = new GmailProvider(auth, f, { backoffMs: 1000, random: () => 0, sleep: async (ms) => void half.push(ms) });
+    await expect(q.getMeta(["m1"])).rejects.toThrow(/rate limit/);
+    expect(half).toEqual([500, 1000, 2000, 4000, 8000, 16000, 16000]);
+  });
+
+  it("fetches at most 8 messages at once", async () => {
+    let inFlight = 0;
+    let peak = 0;
+    const { p } = make(async () => {
+      peak = Math.max(peak, ++inFlight);
+      await new Promise((r) => setTimeout(r, 1));
+      inFlight--;
+      return json(200, msg);
+    });
+    await p.getMeta(Array.from({ length: 30 }, (_, i) => `m${i}`));
+    expect(peak).toBe(8);
   });
 
   it("401 rejects with NeedsSignInError", async () => {
@@ -90,8 +115,21 @@ describe("changesSince", () => {
     expect(await p.changesSince("5")).toBe("expired");
   });
 
-  it("maps history events, last direction wins, follows pages", async () => {
+  it("re-fetches every touched message and decides inbox membership from current labels", async () => {
+    // current labels per id; missing = deleted (404)
+    const labels: Record<string, string[]> = {
+      a: ["INBOX", "UNREAD"],
+      b: ["INBOX"],
+      x: ["INBOX", "STARRED"], // starred in Gmail after the first sync
+      c: ["CATEGORY_UPDATES"], // archived
+      sent: ["SENT"],
+    };
     const { p, calls } = make((url) => {
+      const mm = url.pathname.match(/\/messages\/([^/]+)$/);
+      if (mm) {
+        const id = decodeURIComponent(mm[1]);
+        return labels[id] ? json(200, { id, labelIds: labels[id] }) : json(404, {});
+      }
       if (!url.searchParams.get("pageToken")) {
         return json(200, {
           historyId: "20",
@@ -103,38 +141,56 @@ describe("changesSince", () => {
           ],
         });
       }
-      return json(200, {
-        historyId: "30",
-        history: [
-          { messagesDeleted: [{ message: { id: "d" } }] },
-          { labelsRemoved: [{ message: { id: "a" }, labelIds: ["INBOX"] }] },
-          { labelsAdded: [{ message: { id: "c" }, labelIds: ["INBOX"] }] },
-        ],
-      });
+      return json(200, { historyId: "30", history: [{ messagesDeleted: [{ message: { id: "d" } }] }] });
     });
     const r = await p.changesSince("10");
-    expect(r).toEqual({ added: ["b", "c"], removed: ["d", "a"], historyId: "30" });
-    expect(calls[0].url.searchParams.get("labelId")).toBe("INBOX");
-    expect(calls[0].url.searchParams.get("startHistoryId")).toBe("10");
-    expect(calls[1].url.searchParams.get("pageToken")).toBe("p2");
+    expect(r).toEqual({ added: ["a", "b", "x"], removed: ["sent", "c", "d"], historyId: "30" });
+    const hist = calls.filter((c) => c.url.pathname.endsWith("/history"));
+    expect(hist[0].url.searchParams.get("labelId")).toBe("INBOX");
+    expect(hist[0].url.searchParams.get("startHistoryId")).toBe("10");
+    expect(hist[1].url.searchParams.get("pageToken")).toBe("p2");
+    const gets = calls.filter((c) => /\/messages\/[^/]+$/.test(c.url.pathname));
+    expect(gets.map((c) => c.url.searchParams.get("format"))).toEqual(Array(6).fill("minimal"));
   });
 });
 
-describe("changesSince trash/spam", () => {
-  it("labelsAdded TRASH or SPAM counts as removed, last event wins", async () => {
-    const { p } = make(() =>
-      json(200, {
-        historyId: "9",
-        history: [
-          { messagesAdded: [{ message: { id: "a", labelIds: ["INBOX"] } }, { message: { id: "b", labelIds: ["INBOX"] } }] },
-          { labelsAdded: [{ message: { id: "a" }, labelIds: ["TRASH"] }, { message: { id: "b" }, labelIds: ["SPAM"] }] },
-          { labelsAdded: [{ message: { id: "c" }, labelIds: ["TRASH"] }] },
-          { labelsRemoved: [{ message: { id: "c" }, labelIds: ["TRASH"] }] },
-          { labelsAdded: [{ message: { id: "c" }, labelIds: ["INBOX"] }] },
-        ],
-      }),
+describe("changesSince trash/spam/undo", () => {
+  function scenario(history: unknown[], labels: Record<string, string[]>) {
+    return make((url) => {
+      const mm = url.pathname.match(/\/messages\/([^/]+)$/);
+      if (mm) return labels[mm[1]] ? json(200, { id: mm[1], labelIds: labels[mm[1]] }) : json(404, {});
+      return json(200, { historyId: "9", history });
+    }).p;
+  }
+
+  it("untrash seen only as labelsRemoved TRASH comes back as added", async () => {
+    const p = scenario(
+      [
+        { labelsAdded: [{ message: { id: "c" }, labelIds: ["TRASH"] }] },
+        { labelsRemoved: [{ message: { id: "c" }, labelIds: ["TRASH"] }] },
+      ],
+      { c: ["INBOX"] },
     );
-    expect(await p.changesSince("1")).toEqual({ added: ["c"], removed: ["a", "b"], historyId: "9" });
+    expect(await p.changesSince("1")).toEqual({ added: ["c"], removed: [], historyId: "9" });
+  });
+
+  it("a trashed or spammed message still carrying INBOX is removed; a deleted one too", async () => {
+    const p = scenario(
+      [
+        { labelsAdded: [{ message: { id: "a" }, labelIds: ["TRASH"] }, { message: { id: "b" }, labelIds: ["SPAM"] }] },
+        { messagesDeleted: [{ message: { id: "gone" } }] },
+      ],
+      { a: ["INBOX", "TRASH"], b: ["INBOX", "SPAM"] },
+    );
+    expect(await p.changesSince("1")).toEqual({ added: [], removed: ["a", "b", "gone"], historyId: "9" });
+  });
+});
+
+describe("full sync page token", () => {
+  it("400 for a page token rejects with InvalidPageTokenError", async () => {
+    const { p } = make(() => json(400, { error: { message: "Invalid pageToken" } }));
+    await expect(p.listInboxIds("stale")).rejects.toBeInstanceOf(InvalidPageTokenError);
+    await expect(p.listInboxIds()).rejects.not.toBeInstanceOf(InvalidPageTokenError);
   });
 });
 

@@ -1,5 +1,5 @@
 import type { MailProvider } from "./provider.ts";
-import { NeedsSignInError } from "./provider.ts";
+import { InvalidPageTokenError, NeedsSignInError } from "./provider.ts";
 import type { Store } from "./store.ts";
 
 export interface SyncStatus {
@@ -18,7 +18,8 @@ const K_ACTIVE = "fullSync.active";
  * incremental one. Only one run at a time: a concurrent call returns the same promise.
  * run() REJECTS on any failure (including NeedsSignInError); status() then carries the error
  * message, and phase is "paused" for sign-in failures or "idle" otherwise. Calling run() again
- * resumes (full sync continues from the saved page token). Callers (Task 8) call run() after sign-in.
+ * resumes (full sync continues from the saved page token; a rejected saved token restarts a fresh
+ * full sync once). Callers use runWithRetry(), which retries once after a non-sign-in failure.
  */
 export class Syncer {
   onProgress?: () => void;
@@ -43,6 +44,16 @@ export class Syncer {
       });
     }
     return this.current;
+  }
+
+  /** run(), plus one automatic retry after a failure that isn't a sign-in problem. */
+  async runWithRetry(): Promise<void> {
+    try {
+      await this.run();
+    } catch (e) {
+      if (e instanceof NeedsSignInError) throw e;
+      await this.run();
+    }
   }
 
   private progress(): void {
@@ -90,6 +101,18 @@ export class Syncer {
   private async full(): Promise<void> {
     this.state.phase = "full";
     this.progress();
+    const resuming = this.store.getKV(K_ACTIVE) === "1" && this.store.getKV(K_TOKEN) !== null;
+    try {
+      await this.fullPages();
+    } catch (e) {
+      if (!resuming || !(e instanceof InvalidPageTokenError)) throw e;
+      // The saved page token went bad: forget the partial run and start one fresh full sync.
+      for (const k of [K_ACTIVE, K_TOKEN, K_START]) this.store.setKV(k, null);
+      await this.fullPages();
+    }
+  }
+
+  private async fullPages(): Promise<void> {
     if (this.store.getKV(K_ACTIVE) !== "1") {
       // Fresh start only: markStale on resume would delete messages already synced.
       this.store.setKV(K_START, await this.provider.currentHistoryId());

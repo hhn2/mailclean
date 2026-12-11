@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { MessageMeta } from "../core/types.ts";
 import { FakeProvider } from "./fake-provider.ts";
-import { NeedsSignInError } from "./provider.ts";
+import { InvalidPageTokenError, NeedsSignInError } from "./provider.ts";
 import { Store } from "./store.ts";
 import { Syncer } from "./sync.ts";
 
@@ -86,5 +86,72 @@ describe("Syncer", () => {
     expect(ids(store)).toEqual(["m1", "m2", "m3", "m4"]);
     expect(store.inboxMessages().find((m) => m.id === "m3")!.override).toBe("keep");
     expect(store.getKV("historyId")).toBe(String(p.historyId));
+  });
+
+  it("a message starred elsewhere is re-fetched on refresh and becomes keep", async () => {
+    const promo = { ...meta("p1"), labels: ["INBOX", "CATEGORY_PROMOTIONS"], listUnsubscribe: "<mailto:u@x>" };
+    const p = new FakeProvider([promo]);
+    const store = new Store(":memory:");
+    const s = new Syncer(p, store);
+    await s.run();
+    expect(store.inboxMessages()[0].rule.verdict).toBe("marketing");
+    p.add({ ...promo, labels: [...promo.labels, "STARRED"] }); // same id, now starred
+    p.scriptChanges({ added: ["p1"], removed: [], historyId: "50" });
+    await s.run();
+    expect(store.inboxMessages()[0].rule.verdict).toBe("keep");
+  });
+
+  it("a rejected saved page token restarts a fresh full sync once", async () => {
+    const p = new FakeProvider(many(1200));
+    p.failOn("listInboxIds", 2, new Error("boom"));
+    const store = new Store(":memory:");
+    await expect(new Syncer(p, store).run()).rejects.toThrow("boom");
+    expect(store.getKV("fullSync.pageToken")).toBe("500");
+    p.failOn("listInboxIds", 3, new InvalidPageTokenError("bad token"));
+    const s = new Syncer(p, store);
+    await s.run();
+    expect(store.inboxMessages()).toHaveLength(1200);
+    expect(p.callsTo("listInboxIds")).toEqual([[undefined], ["500"], ["500"], [undefined], ["500"], ["1000"]]);
+    expect(store.getKV("fullSync.active")).toBeNull();
+    expect(store.getKV("historyId")).not.toBeNull();
+    expect(s.status().error).toBeNull();
+  });
+
+  it("a second rejected page token after the restart is reported, not looped", async () => {
+    const p = new FakeProvider(many(1200));
+    p.failOn("listInboxIds", 2, new Error("boom"));
+    const store = new Store(":memory:");
+    await expect(new Syncer(p, store).run()).rejects.toThrow("boom");
+    p.failOn("listInboxIds", 3, new InvalidPageTokenError("bad token"));
+    p.failOn("listInboxIds", 5, new InvalidPageTokenError("bad again"));
+    await expect(new Syncer(p, store).run()).rejects.toThrow("bad again");
+  });
+});
+
+describe("Syncer.runWithRetry", () => {
+  it("retries once after an ordinary failure", async () => {
+    const p = new FakeProvider(many(1200));
+    p.failOn("getMeta", 2, new Error("rate limit persisted"));
+    const store = new Store(":memory:");
+    const s = new Syncer(p, store);
+    await s.runWithRetry();
+    expect(store.inboxMessages()).toHaveLength(1200);
+    expect(s.status().error).toBeNull();
+  });
+
+  it("gives up after the single retry", async () => {
+    const p = new FakeProvider(many(1200));
+    p.failOn("getMeta", 2, new Error("first"));
+    p.failOn("getMeta", 3, new Error("second"));
+    const s = new Syncer(p, new Store(":memory:"));
+    await expect(s.runWithRetry()).rejects.toThrow("second");
+  });
+
+  it("does not retry a sign-in failure", async () => {
+    const p = new FakeProvider(many(3));
+    p.failOn("listInboxIds", 1, new NeedsSignInError("signin"));
+    const s = new Syncer(p, new Store(":memory:"));
+    await expect(s.runWithRetry()).rejects.toBeInstanceOf(NeedsSignInError);
+    expect(p.callsTo("listInboxIds")).toHaveLength(1);
   });
 });

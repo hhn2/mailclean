@@ -34,10 +34,10 @@ export function createApp(deps: AppDeps): Hono {
   const app = new Hono();
   const pendingStates = new Set<string>();
 
-  /** sync, then model pass; every rejection is caught and logged. */
+  /** sync (one automatic retry), then model pass; every rejection is caught and logged. */
   function syncThenModel(): void {
     syncer
-      .run()
+      .runWithRetry()
       .then(() => modelPass.run())
       .catch((e) => log("sync", e));
   }
