@@ -23,6 +23,15 @@ function isInvalidGrant(e: unknown): boolean {
   return err?.response?.data?.error === "invalid_grant" || /invalid_grant/.test(err?.message ?? "");
 }
 
+/** Sign-in finished as a different Google account than the one this data folder belongs to. */
+export class WrongAccountError extends Error {
+  constructor(got: string, expected: string) {
+    super(
+      `You signed in as ${got} but this MailClean is set up for ${expected}. Delete the data folder to switch accounts.`,
+    );
+  }
+}
+
 export class GoogleAuth {
   private oauth: OAuth2Client;
   private tokensPath: string;
@@ -61,6 +70,7 @@ export class GoogleAuth {
   }
 
   async finish(code: string, redirectUri: string): Promise<void> {
+    const previous = this.read();
     const { tokens } = await this.oauth.getToken({ code, redirect_uri: redirectUri });
     if (!tokens.refresh_token) throw new Error("Google did not return a refresh token; sign in again");
     this.oauth.setCredentials(tokens);
@@ -69,7 +79,15 @@ export class GoogleAuth {
     });
     if (!res.ok) throw new Error(`Could not read Gmail profile (${res.status})`);
     const profile = (await res.json()) as { emailAddress?: string };
-    this._email = profile.emailAddress ?? null;
+    const email = profile.emailAddress ?? null;
+    const was = previous?.email ?? null;
+    if (previous && was && email && email.toLowerCase() !== was.toLowerCase()) {
+      // getToken's "tokens" event may already have written the new tokens: put the old ones back.
+      this.save(previous.tokens, was);
+      this.oauth.setCredentials(previous.tokens);
+      throw new WrongAccountError(email, was);
+    }
+    this._email = email;
     this.save(tokens, this._email);
     this._status = "ok";
   }

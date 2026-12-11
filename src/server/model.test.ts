@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ModelPass, OllamaClassifier } from "./model.ts";
 import { Store } from "./store.ts";
 import type { MessageMeta } from "../core/types.ts";
@@ -227,6 +227,15 @@ describe("ModelPass", () => {
     expect(chatCalls(calls)).toHaveLength(0);
     expect(store.pendingModel(1000)).toHaveLength(5);
     expect(pass.status()).toEqual({ state: "off", remaining: 5 });
+  });
+
+  it("status counts pending in SQL instead of loading rows", async () => {
+    const store = seed(5);
+    const { f } = stub(() => json({ models: [] }));
+    const pass = new ModelPass(store, new OllamaClassifier("qwen2.5:7b", undefined, f));
+    const load = vi.spyOn(store, "pendingModel");
+    expect(pass.status().remaining).toBe(5);
+    expect(load).not.toHaveBeenCalled();
   });
 
   it("stops after a pass that makes no progress", async () => {

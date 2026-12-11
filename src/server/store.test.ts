@@ -116,8 +116,10 @@ describe("Store messages", () => {
     s.setModelVerdicts(new Map([["2", "keep"]]));
     expect(s.pendingModel(10).map((m) => m.id).sort()).toEqual(["1", "3"]);
     expect(s.pendingModel(1)).toHaveLength(1);
+    expect(s.countPendingModel()).toBe(2);
     s.setInInbox(["3"], false);
     expect(s.pendingModel(10).map((m) => m.id)).toEqual(["1"]);
+    expect(s.countPendingModel()).toBe(1);
   });
 
   it("markStale/removeStale deletes only non-re-upserted, keeps overrides", () => {

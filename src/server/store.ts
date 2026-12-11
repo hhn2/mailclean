@@ -164,6 +164,15 @@ export class Store {
       .map(toStored);
   }
 
+  countPendingModel(): number {
+    const r = this.db
+      .prepare(
+        "SELECT COUNT(*) AS n FROM messages WHERE in_inbox = 1 AND rule_verdict = 'unsure' AND model_verdict IS NULL",
+      )
+      .get();
+    return Number(r?.n ?? 0);
+  }
+
   setModelVerdicts(v: Map<string, Decision>): void {
     const stmt = this.db.prepare("UPDATE messages SET model_verdict = ? WHERE id = ?");
     this.tx(() => {

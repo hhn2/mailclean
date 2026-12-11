@@ -111,8 +111,6 @@ export interface ModelStatus {
   remaining: number;
 }
 
-const ALL = Number.MAX_SAFE_INTEGER;
-
 /**
  * Runs unsure messages through the local model in batches of 25 until none are pending or a
  * batch makes no progress. Single-flight; run() never rejects because of Ollama failures.
@@ -129,7 +127,7 @@ export class ModelPass {
   }
 
   status(): ModelStatus {
-    return { state: this.state, remaining: this.store.pendingModel(ALL).length };
+    return { state: this.state, remaining: this.store.countPendingModel() };
   }
 
   run(): Promise<void> {

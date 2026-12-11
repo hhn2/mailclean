@@ -5,7 +5,7 @@ import { effectiveVerdict } from "../core/classify.ts";
 import { groupBySender } from "../core/group.ts";
 import { parseUnsubscribe } from "../core/headers.ts";
 import type { Decision } from "../core/types.ts";
-import type { GoogleAuth } from "./auth.ts";
+import { WrongAccountError, type GoogleAuth } from "./auth.ts";
 import type { Deleter } from "./deleter.ts";
 import type { ModelPass } from "./model.ts";
 import type { Store } from "./store.ts";
@@ -84,7 +84,7 @@ export function createApp(deps: AppDeps): Hono {
   });
 
   app.get("/api/senders/:addr/messages", (c) => {
-    const addr = decodeURIComponent(c.req.param("addr")).toLowerCase();
+    const addr = c.req.param("addr").toLowerCase(); // Hono already decoded it
     return c.json(
       store.messagesFor(addr).map((m) => ({
         id: m.id,
@@ -158,6 +158,7 @@ export function createApp(deps: AppDeps): Hono {
     try {
       await auth.finish(code, REDIRECT_URI);
     } catch (e) {
+      if (e instanceof WrongAccountError) return c.text(e.message, 409);
       log("sign-in", e);
       return c.text("Sign-in failed", 500);
     }

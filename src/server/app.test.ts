@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Hono } from "hono";
 import { createApp } from "./app.ts";
+import { WrongAccountError } from "./auth.ts";
 import { Deleter } from "./deleter.ts";
 import { FakeProvider } from "./fake-provider.ts";
 import { ModelPass, OllamaClassifier } from "./model.ts";
@@ -75,6 +76,15 @@ describe("api", () => {
     expect(b).toHaveLength(2);
     expect(b[0]).toMatchObject({ verdict: "marketing", overridden: false });
     expect(Object.keys(b[0]).sort()).toEqual(["date", "id", "overridden", "reason", "subject", "verdict"]);
+  });
+
+  it("lists messages for an addr containing % (decoded once)", async () => {
+    const odd = msg("9", { fromAddr: "100%real@shop.com" });
+    fake.add(odd);
+    store.upsertMessages([odd]);
+    const r = await app.request("/api/senders/" + encodeURIComponent("100%real@shop.com") + "/messages", { headers: H });
+    expect(r.status).toBe(200);
+    expect((await r.json()).map((m: { id: string }) => m.id)).toEqual(["9"]);
   });
 
   it("override round-trip changes sender counts", async () => {
@@ -176,5 +186,17 @@ describe("oauth", () => {
     expect(authState.finish).toHaveBeenCalledWith("c", "http://127.0.0.1:4747/oauth/callback");
     // single use
     expect((await app.request(`/oauth/callback?code=c&state=${state}`, { headers: H })).status).toBe(400);
+  });
+
+  it("refuses a different Google account with a clear message", async () => {
+    authState.finish.mockRejectedValueOnce(new WrongAccountError("other@gmail.com", "me@gmail.com"));
+    const start = await app.request("/oauth/start", { headers: H, redirect: "manual" });
+    const state = new URL(start.headers.get("location")!).searchParams.get("state")!;
+    const r = await app.request(`/oauth/callback?code=c&state=${state}`, { headers: H, redirect: "manual" });
+    expect(r.status).toBe(409);
+    expect(await r.text()).toBe(
+      "You signed in as other@gmail.com but this MailClean is set up for me@gmail.com. Delete the data folder to switch accounts.",
+    );
+    expect(fake.callsTo("listInboxIds")).toHaveLength(0); // no sync started
   });
 });
