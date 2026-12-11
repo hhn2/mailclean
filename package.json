@@ -1,0 +1,23 @@
+{
+  "name": "mailclean",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node src/server/main.ts",
+    "build:web": "esbuild src/web/app.ts --bundle --outfile=public/app.js",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  },
+  "dependencies": {
+    "@hono/node-server": "^2.1.11",
+    "google-auth-library": "^11.4.0",
+    "hono": "^5.0.1"
+  }
+}

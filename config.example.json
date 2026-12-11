@@ -1,0 +1,5 @@
+{
+  "clientId": "YOUR_GOOGLE_OAUTH_CLIENT_ID",
+  "clientSecret": "YOUR_GOOGLE_OAUTH_CLIENT_SECRET",
+  "ollamaModel": "qwen2.5:7b"
+}
