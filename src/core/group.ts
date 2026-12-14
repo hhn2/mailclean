@@ -11,7 +11,9 @@ export interface SenderRow {
   keep: number; // keep + unsure
   latest: number;
   unsubscribedAt: number | null;
-  unsubscribe: UnsubscribeOption; // from the most recent message whose header parses to non-none
+  // From the newest marketing message with a usable header, so Unsubscribe targets the
+  // marketing list rather than e.g. account notices; otherwise the newest message with one.
+  unsubscribe: UnsubscribeOption;
 }
 
 export function groupBySender(msgs: StoredMessage[], unsubscribed: Map<string, number>): SenderRow[] {
@@ -25,11 +27,17 @@ export function groupBySender(msgs: StoredMessage[], unsubscribed: Map<string, n
   for (const [addr, list] of byAddr) {
     const sorted = [...list].sort((a, b) => b.date - a.date);
     let marketing = 0;
-    let unsubscribe: UnsubscribeOption = { kind: "none" };
+    let fromMarketing: UnsubscribeOption = { kind: "none" };
+    let fromAny: UnsubscribeOption = { kind: "none" };
     for (const m of sorted) {
-      if (effectiveVerdict(m) === "marketing") marketing++;
-      if (unsubscribe.kind === "none") unsubscribe = parseUnsubscribe(m.listUnsubscribe, m.listUnsubscribePost);
+      const isMarketing = effectiveVerdict(m) === "marketing";
+      if (isMarketing) marketing++;
+      if (fromMarketing.kind !== "none" || (!isMarketing && fromAny.kind !== "none")) continue;
+      const option = parseUnsubscribe(m.listUnsubscribe, m.listUnsubscribePost);
+      if (isMarketing) fromMarketing = option;
+      if (fromAny.kind === "none") fromAny = option;
     }
+    const unsubscribe = fromMarketing.kind !== "none" ? fromMarketing : fromAny;
     rows.push({
       addr,
       name: sorted[0].fromName,

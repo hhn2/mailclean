@@ -67,6 +67,41 @@ describe("groupBySender", () => {
     expect(r.unsubscribe).toEqual({ kind: "open", url: "https://new.example/u" });
   });
 
+  it("prefers the newest marketing message's unsubscribe link over a newer non-marketing one", () => {
+    const [r] = groupBySender(
+      [
+        sm("1", { date: 1, v: "marketing", listUnsubscribe: "<https://deals.example/u>" }),
+        sm("2", { date: 2, v: "keep", listUnsubscribe: "<https://account-notices.example/u>" }),
+        sm("3", { date: 3, v: "unsure", listUnsubscribe: "<https://maybe.example/u>" }),
+      ],
+      new Map(),
+    );
+    expect(r.unsubscribe).toEqual({ kind: "open", url: "https://deals.example/u" });
+  });
+
+  it("an override to marketing counts as a marketing message for the link", () => {
+    const [r] = groupBySender(
+      [
+        sm("1", { date: 1, v: "keep", listUnsubscribe: "<https://a.example/u>" }),
+        sm("2", { date: 2, v: "keep", override: "marketing", listUnsubscribe: "<https://b.example/u>" }),
+        sm("3", { date: 3, v: "keep", listUnsubscribe: "<https://c.example/u>" }),
+      ],
+      new Map(),
+    );
+    expect(r.unsubscribe).toEqual({ kind: "open", url: "https://b.example/u" });
+  });
+
+  it("falls back to other messages when no marketing message has a link", () => {
+    const [r] = groupBySender(
+      [
+        sm("1", { date: 1, v: "marketing" }),
+        sm("2", { date: 2, v: "keep", listUnsubscribe: "<https://only.example/u>" }),
+      ],
+      new Map(),
+    );
+    expect(r.unsubscribe).toEqual({ kind: "open", url: "https://only.example/u" });
+  });
+
   it("has none when no message has a header", () => {
     const [r] = groupBySender([sm("1")], new Map());
     expect(r.unsubscribe).toEqual({ kind: "none" });
