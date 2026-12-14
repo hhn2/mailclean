@@ -4,7 +4,13 @@ import type { GoogleAuth } from "./auth.ts";
 import { InvalidPageTokenError, NeedsSignInError, type MailProvider } from "./provider.ts";
 
 const API = "https://gmail.googleapis.com/gmail/v1/users/me";
-const MAX_TRIES = 8;
+const MAX_TRIES = 12;
+/**
+ * Gmail allows 250 quota units per second per user; stay well under it so a long first
+ * sync doesn't trip the limit. Costs per call: https://developers.google.com/gmail/api/reference/quota
+ */
+const UNITS_PER_SECOND = 150;
+const COST = { get: 5, list: 5, history: 2, profile: 1, batchModify: 50, modify: 5 } as const;
 const MAX_BACKOFF_MS = 32_000;
 const POOL = 8;
 const CHUNK = 1000;
@@ -14,6 +20,9 @@ export interface GmailOptions {
   sleep?: (ms: number) => Promise<void>;
   /** 0..1, for backoff jitter (default Math.random). */
   random?: () => number;
+  /** Request pacing budget (default 150 quota units/s); Infinity turns pacing off. */
+  unitsPerSecond?: number;
+  now?: () => number;
 }
 
 interface Resp {
@@ -35,6 +44,12 @@ export class GmailProvider implements MailProvider {
   private backoffMs: number;
   private sleep: (ms: number) => Promise<void>;
   private random: () => number;
+  private unitsPerSecond: number;
+  private now: () => number;
+  /** Next free send time under the pacing budget, shared by every worker. */
+  private nextSlot = 0;
+  /** After any rate-limit answer, no request is sent before this time. */
+  private cooldownUntil = 0;
 
   constructor(auth: GoogleAuth, fetchImpl: typeof fetch = fetch, opts: GmailOptions = {}) {
     this.auth = auth;
@@ -42,10 +57,28 @@ export class GmailProvider implements MailProvider {
     this.backoffMs = opts.backoffMs ?? 500;
     this.sleep = opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
     this.random = opts.random ?? Math.random;
+    this.unitsPerSecond = opts.unitsPerSecond ?? UNITS_PER_SECOND;
+    this.now = opts.now ?? Date.now;
   }
 
-  private async request(path: string, init: { method?: string; body?: unknown } = {}): Promise<Resp> {
+  /** Wait for this call's turn: respect a shared rate-limit cooldown, then the pacing budget. */
+  private async waitTurn(units: number): Promise<void> {
+    const now = this.now();
+    let start = Math.max(now, this.cooldownUntil);
+    if (Number.isFinite(this.unitsPerSecond)) {
+      start = Math.max(start, this.nextSlot);
+      this.nextSlot = start + Math.ceil((units * 1000) / this.unitsPerSecond);
+    }
+    if (start > now) await this.sleep(start - now);
+  }
+
+  private async request(
+    path: string,
+    units: number,
+    init: { method?: string; body?: unknown } = {},
+  ): Promise<Resp> {
     for (let attempt = 0; attempt < MAX_TRIES; attempt++) {
+      await this.waitTurn(units);
       const token = await this.auth.accessToken();
       const res = await this.fetchImpl(`${API}${path}`, {
         method: init.method ?? "GET",
@@ -70,9 +103,11 @@ export class GmailProvider implements MailProvider {
         res.status === 429 || (res.status === 403 && /rateLimitExceeded/i.test(text));
       if (rateLimited) {
         if (attempt === MAX_TRIES - 1) throw new Error(`Gmail rate limit persisted (${res.status})`);
-        // exponential, capped, jittered to 50-100% so parallel workers don't retry in lockstep
+        // exponential, capped, jittered to 50-100%; the cooldown is shared so every worker
+        // backs off together instead of the others draining the quota again meanwhile
         const cap = Math.min(MAX_BACKOFF_MS, this.backoffMs * 2 ** attempt);
-        await this.sleep(Math.round(cap * (0.5 + 0.5 * this.random())));
+        const delay = Math.round(cap * (0.5 + 0.5 * this.random()));
+        this.cooldownUntil = Math.max(this.cooldownUntil, this.now() + delay);
         continue;
       }
       return { status: res.status, body };
@@ -88,14 +123,14 @@ export class GmailProvider implements MailProvider {
   }
 
   async currentHistoryId(): Promise<string> {
-    const body = this.ok(await this.request("/profile"), "profile");
+    const body = this.ok(await this.request("/profile", COST.profile), "profile");
     return String(body.historyId);
   }
 
   async listInboxIds(pageToken?: string): Promise<{ ids: string[]; nextPageToken?: string }> {
     const q = new URLSearchParams({ labelIds: "INBOX", maxResults: "500" });
     if (pageToken) q.set("pageToken", pageToken);
-    const r = await this.request(`/messages?${q}`);
+    const r = await this.request(`/messages?${q}`, COST.list);
     if (pageToken && r.status === 400) throw new InvalidPageTokenError(`Gmail rejected the saved page token`);
     const body = this.ok(r, "messages.list");
     const out: { ids: string[]; nextPageToken?: string } = {
@@ -116,7 +151,7 @@ export class GmailProvider implements MailProvider {
           ["From", "Subject", "List-Unsubscribe", "List-Unsubscribe-Post"]
             .map((h) => `&metadataHeaders=${h}`)
             .join("");
-        const r = await this.request(`/messages/${encodeURIComponent(ids[i])}?${q}`);
+        const r = await this.request(`/messages/${encodeURIComponent(ids[i])}?${q}`, COST.get);
         if (r.status === 404) continue;
         results[i] = toMeta(this.ok(r, "messages.get"));
       }
@@ -142,7 +177,7 @@ export class GmailProvider implements MailProvider {
         q.append("historyTypes", t);
       }
       if (pageToken) q.set("pageToken", pageToken);
-      const r = await this.request(`/history?${q}`);
+      const r = await this.request(`/history?${q}`, COST.history);
       if (r.status === 404) return "expired";
       const body = this.ok(r, "history.list");
       for (const h of body.history ?? []) {
@@ -172,7 +207,7 @@ export class GmailProvider implements MailProvider {
     const worker = async () => {
       while (next < ids.length) {
         const i = next++;
-        const r = await this.request(`/messages/${encodeURIComponent(ids[i])}?format=minimal`);
+        const r = await this.request(`/messages/${encodeURIComponent(ids[i])}?format=minimal`, COST.get);
         if (r.status === 404) continue;
         out[i] = (this.ok(r, "messages.get") as GmailMessage).labelIds ?? [];
       }
@@ -192,7 +227,7 @@ export class GmailProvider implements MailProvider {
   private async modify(ids: string[], labels: object): Promise<void> {
     for (let i = 0; i < ids.length; i += CHUNK) {
       const chunk = ids.slice(i, i + CHUNK);
-      const r = await this.request("/messages/batchModify", {
+      const r = await this.request("/messages/batchModify", COST.batchModify, {
         method: "POST",
         body: { ids: chunk, ...labels },
       });
@@ -210,7 +245,7 @@ export class GmailProvider implements MailProvider {
     const worker = async () => {
       while (next < ids.length) {
         const id = ids[next++];
-        const r = await this.request(`/messages/${encodeURIComponent(id)}/modify`, {
+        const r = await this.request(`/messages/${encodeURIComponent(id)}/modify`, COST.modify, {
           method: "POST",
           body: labels,
         });
