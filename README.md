@@ -68,7 +68,7 @@ Open <http://127.0.0.1:4747> and click sign in. Google will warn that the app is
 
 If Google instead shows **Access blocked: ... has not completed the Google verification process** (error 403 `access_denied`), you were not added as a test user. Go back to step 5, add the exact Gmail address you are signing in with, save, and try again.
 
-The first sync of about 15,000 emails takes a few minutes. After that, syncs are quick.
+The first sync of a large inbox (say 15,000 emails) takes a few minutes. After that, syncs are quick.
 
 ### 4. Optional: Ollama
 
