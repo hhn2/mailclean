@@ -5,11 +5,11 @@ Status: approved 2026-12-11
 
 ## Why
 
-The owner's personal Gmail holds about 15,000 unread emails, mostly marketing and noise. They want to clear it fast, the way SwipeClean (their iPhone photo cleaner) clears a camera roll: few clicks, big batches, safe to undo. They also want to stop the flow at the source by unsubscribing.
+The owner's personal Gmail holds thousands of unread emails, mostly marketing and noise. They want to clear it fast, the way SwipeClean (their iPhone photo cleaner) clears a camera roll: few clicks, big batches, safe to undo. They also want to stop the flow at the source by unsubscribing.
 
 The key nuance: within one sender (e.g. Old Navy) they want to **keep** relevant mail, such as receipts, order confirmations and shipping updates, and delete **only the marketing**.
 
-They also have a school Microsoft 365 (Outlook) account. It is **out of scope for this version** (see Future).
+Microsoft 365 (Outlook) accounts are **out of scope for this version** (see Future).
 
 ## Goals
 
@@ -37,9 +37,9 @@ They also have a school Microsoft 365 (Outlook) account. It is **out of scope fo
 
 ## Constraints and known risks
 
-- **Platform:** macOS (Apple M5 Pro, 24 GB). Node 24 is installed. Ollama is not installed yet.
+- **Platform:** macOS with Node 24. Ollama is optional.
 - **Gmail access:** the owner creates a Google Cloud project with an OAuth client of type "Desktop app" and adds themselves as a test user. The `gmail.modify` scope is restricted, so the app stays unverified in "Testing" mode, and **the refresh token expires every 7 days**. The app must detect this and show "Sign in again" instead of failing.
-- **Volume:** ~15k+ messages on first sync. The first sync must show progress, survive interruption, and resume. Later syncs fetch only what's new.
+- **Volume:** tens of thousands of messages on first sync. The first sync must show progress, survive interruption, and resume. Later syncs fetch only what's new.
 - **Rate limits:** Gmail per-user quota. Use batch requests and back off on 429/403-rate errors.
 
 ## Approaches considered
@@ -65,7 +65,7 @@ The owner picked 1.
 ### Account and sync
 
 - "Connect Gmail" on the page runs the OAuth loopback flow. "Sign in again" appears whenever the token is expired or revoked.
-- **Scope of mail:** every message currently in the Inbox, read or unread, which includes the Promotions/Updates/Social tabs. Spam, Trash, Sent and Drafts are excluded. *(Designer's call: the 15k figure is unread, but read promos in the inbox are the same junk.)*
+- **Scope of mail:** every message currently in the Inbox, read or unread, which includes the Promotions/Updates/Social tabs. Spam, Trash, Sent and Drafts are excluded. *(Designer's call: the problem is unread mail, but read promos in the inbox are the same junk.)*
 - For each message, store only metadata: message id, thread id, from name + address, subject, date, unread flag, label ids (`CATEGORY_*`, `STARRED`, `IMPORTANT`), and the `List-Unsubscribe` / `List-Unsubscribe-Post` headers. **No bodies are fetched or stored.**
 - First sync: `messages.list` (q/labels = Inbox), then `messages.get?format=metadata` with those headers, using batch requests. It saves progress so an interrupted sync resumes.
 - Incremental sync via `historyId`. A "Refresh" button runs it; messages that left the inbox elsewhere drop out of the table.
@@ -142,7 +142,7 @@ Search senders… ________          [Delete marketing from 14 selected senders (
 
 ## Future (not in this version)
 
-- **School Outlook via Microsoft Graph.** It needs an app registration in either the school tenant (often disabled for students) or the owner's own free Azure tenant, and the school may still block consent. Keep the provider code behind a small interface (list, fetch metadata, trash, untrash, incremental sync) so Outlook can be added later without touching classification, grouping or the page.
+- **Outlook via Microsoft Graph.** It needs an Azure app registration, and an organization's tenant may block user consent. Keep the provider code behind a small interface (list, fetch metadata, trash, untrash, incremental sync) so Outlook can be added later without touching classification, grouping or the page.
 
 ## Left to the builder
 

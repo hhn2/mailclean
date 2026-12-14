@@ -27,7 +27,7 @@
 ## Review Focus
 
 1. **Sign-in expires mid-sync or mid-delete** (7-day testing tokens). Expected: the work pauses, the page shows "Sign in again", and after sign-in it resumes where it stopped, with nothing done twice and nothing lost. Tests: Task 5 `pauses on NeedsSignInError and resumes`, Task 7 `job pauses and resumes after sign-in`.
-2. **The server is killed during the first 15k sync or a bulk delete.** Expected: restarting continues from the last saved page or chunk. Tests: Task 5 `resumes from saved page token`, Task 7 `resumePending finishes an interrupted job`.
+2. **The server is killed during the first full sync or a bulk delete.** Expected: restarting continues from the last saved page or chunk. Tests: Task 5 `resumes from saved page token`, Task 7 `resumePending finishes an interrupted job`.
 3. **New mail from a sender arrives after the Delete click, or the owner flips an email to Keep while a bulk job runs.** Expected: only the marketing ids captured at click time are trashed, minus any flipped to Keep before their chunk ran. Test: Task 7 `snapshot excludes later mail and honors late overrides`.
 4. **An email vanished elsewhere** (deleted on phone) before the app trashes or untrashes it. Expected: it's skipped and the job still completes. Tests: Task 4 live check plus Task 7 `missing ids do not fail the job`.
 5. **Odd headers:** RFC 2047-encoded names, `From` without angle brackets, several URLs in `List-Unsubscribe`, `http:` links, garbage values. Expected: parse safely, never crash a sync, never POST to non-https. Test: Task 2 table.
